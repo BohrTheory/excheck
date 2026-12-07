@@ -1,0 +1,32 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Excheck — проверить активный .cpp",
+      "type": "process",
+      "command": "${workspaceFolder}/build/excheck",
+      "args": ["--root", "${workspaceFolder}", "${file}", "--", "-I${workspaceFolder}/include"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": [
+        {
+          "owner": "excheck",
+          "fileLocation": "absolute",
+          "pattern": {
+            "regexp": "^(.+):(\\d+):(\\d+): (error): \\[(EX\\d+)\\] (.*)$",
+            "file": 1, "line": 2, "column": 3, "severity": 4, "code": 5, "message": 6
+          }
+        },
+        {
+          "owner": "excheck-trace",
+          "fileLocation": "absolute",
+          "severity": "info",
+          "pattern": {
+            "regexp": "^(.+):(\\d+):(\\d+): note: (.*)$",
+            "file": 1, "line": 2, "column": 3, "message": 4
+          }
+        }
+      ],
+      "group": "test"
+    }
+  ]
+}
