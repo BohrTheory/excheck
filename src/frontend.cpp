@@ -146,7 +146,7 @@ void Checker::recordFunction(CXCursor c) {
     bool conditionalPattern = templatePattern &&
                               clang_getCursorExceptionSpecificationType(c) == CXCursor_ExceptionSpecificationKind_ComputedNoexcept;
     if (!contract.present && !conditionalPattern)
-        diagnostics.insert({at, "EX001", label + " needs explicit noexcept or EXC_THROWS(...)", {}});
+        diagnostics.insert({at, "EX001", label + " needs explicit noexcept or EXCHECK(...)", {}});
     if (contract.nothrow && !contract.allowed.empty())
         diagnostics.insert({at, "EX004", label + " has both a nonthrowing type and a throws list", {}});
     for (const auto& t : contract.allowed) {
