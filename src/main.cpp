@@ -156,6 +156,23 @@ bool indexProject(Checker& project, const AnalysisOptions& options, const vector
 void printAt(const Location& at) {
     std::cerr << at.file << ':' << at.line << ':' << at.column << ": ";
 }
+
+void setWarningOption(WarningOptions& warnings, const string& flag) {
+    if (flag == "-Wall" || flag == "-Wno-all") {
+        warnings.allEnabled = flag == "-Wall";
+    } else if (flag == "-Werror" || flag == "-Wno-error") {
+        warnings.allAsErrors = flag == "-Werror";
+    } else if (flag == "-Wmissing-contract" || flag == "-Wno-missing-contract") {
+        warnings.missingContract = flag == "-Wmissing-contract";
+    } else if (flag == "-Werror=missing-contract") {
+        warnings.missingContract = true;
+        warnings.missingContractAsError = true;
+    } else if (flag == "-Wno-error=missing-contract") {
+        warnings.missingContractAsError = false;
+    } else {
+        throw std::runtime_error("unknown warning option " + flag);
+    }
+}
 }
 int main(int argc, char** argv) try {
     using namespace xc;
@@ -170,16 +187,25 @@ int main(int argc, char** argv) try {
         string a = argv[i];
         if (a == "--help" || a == "-h") {
             std::cout << "Usage: excheck [OPTIONS] [-p BUILD_DIR] [FILES...] [-- CLANG_FLAGS...]\n"
-                         "Checks written C++ functions under DIR (default: current directory).\n"
+                         "Checks declared exception contracts under the project root.\n"
                          "--root DIR: project source tree.\n"
                          "--external-dir DIR: mark a dependency directory as external (relative to --root, repeatable).\n"
                          "--external-mode noexcept-only|ignore: check external calls for noexcept (default) or ignore their effects.\n"
                          "--suppress=EX007: silence escaping unknown external exceptions for this run.\n"
+                         "-Wmissing-contract / -Wno-missing-contract: warn for missing contracts (default: off).\n"
+                         "-Wall / -Wno-all: enable or disable all Excheck warning groups.\n"
+                         "-Werror / -Wno-error: treat enabled warnings as errors or warnings.\n"
+                         "-Werror=missing-contract: enable the missing-contract warning as an error.\n"
+                         "-Wno-error=missing-contract: keep the group at warning level when enabled.\n"
                          "-j N, --jobs N: at most N translation units in parallel (default: 1).\n"
-                         "Exit 0: clean, 1: contract or analysis diagnostics, 2: input/parse error.\n";
+                         "Exit 0: no errors (warnings allowed), 1: checker errors, 2: input/parse error.\n";
             return 0;
         }
         if (a == "--") { for (++i; i < argc; ++i) flags.emplace_back(argv[i]); break; }
+        if (a.starts_with("-W")) {
+            setWarningOption(options.warnings, a);
+            continue;
+        }
         auto valueOf = [&](const string& flag) -> std::optional<string> {
             if (a.starts_with(flag + "=")) {
                 if (a.size() == flag.size() + 1) throw std::runtime_error("missing value for " + flag);
@@ -227,15 +253,22 @@ int main(int argc, char** argv) try {
     Checker checker(options);
     if (!indexProject(checker, options, inputs, flags, jobs)) return 2;
     checker.run();
-    for (auto& d : checker.diagnostics) {
+    bool hasErrors = false;
+    for (const auto& d : checker.diagnostics) {
+        bool missingContract = d.code == "EX001";
+        bool isError = !missingContract || options.warnings.missingContractIsError();
+        hasErrors |= isError;
         printAt(d.at);
-        std::cerr << "error: [" << d.code << "] " << d.text << '\n';
+        std::cerr << (isError ? "error" : "warning") << ": [" << d.code << "] " << d.text;
+        if (missingContract)
+            std::cerr << (isError ? " [-Werror=missing-contract]" : " [-Wmissing-contract]");
+        std::cerr << '\n';
         for (auto& note : d.trace) {
             printAt(note.at);
             std::cerr << "note: " << note.text << '\n';
         }
     }
-    return checker.diagnostics.empty() ? 0 : 1;
+    return hasErrors ? 1 : 0;
 } catch (const std::exception& e) {
     std::cerr << "excheck: " << e.what() << '\n';
     return 2;

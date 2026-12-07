@@ -206,13 +206,21 @@ void Checker::run() {
     for (auto& pattern : templateBodies_) {
         if (usedPatterns_.contains(pattern)) continue;
         const auto& fn = functions_.at(pattern);
-        diagnostics.insert({fn.at, "EX006", fn.label + ": no concrete template instantiation analyzed", {}});
+        if (fn.contract.present)
+            diagnostics.insert({fn.at, "EX006", fn.label + ": no concrete template instantiation analyzed", {}});
     }
     auto covers = [&](const Contract& c, Type t) {
         return !c.nothrow && std::any_of(c.allowed.begin(), c.allowed.end(),
                                          [&](Type h) { return types_.catches(h, t); });
     };
     auto diagnose = [&](const string& key, const Function& fn) {
+        // Redeclarations and bodies from all translation units have been merged.
+        // Unannotated functions contribute effects to checked callers.
+        if (!fn.contract.present) {
+            if (options_.warnings.missingContractEnabled())
+                diagnostics.insert({fn.at, "EX001", fn.label + " needs explicit noexcept or EXCHECK(...)", {}});
+            return;
+        }
         std::map<string, Effect> missing;
         for (auto& [kind, e] : summaries_[key]) {
             if (e.externalUnknown) {

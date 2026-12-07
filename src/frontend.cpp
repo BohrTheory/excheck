@@ -143,10 +143,11 @@ void Checker::recordFunction(CXCursor c) {
     const auto id = usr(c), label = name(c);
     auto contract = contractOf(c);
     const bool templatePattern = insideTemplate(c);
-    bool conditionalPattern = templatePattern &&
-                              clang_getCursorExceptionSpecificationType(c) == CXCursor_ExceptionSpecificationKind_ComputedNoexcept;
-    if (!contract.present && !conditionalPattern)
-        diagnostics.insert({at, "EX001", label + " needs explicit noexcept or EXCHECK(...)", {}});
+    // The canonical type folds noexcept(true/false). A remaining computed
+    // specification depends on template arguments and is checked at instantiation.
+    if (templatePattern && clang_getExceptionSpecificationType(clang_getCanonicalType(clang_getCursorType(c))) ==
+                               CXCursor_ExceptionSpecificationKind_ComputedNoexcept)
+        contract.present = true;
     if (contract.nothrow && !contract.allowed.empty())
         diagnostics.insert({at, "EX004", label + " has both a nonthrowing type and a throws list", {}});
     for (const auto& t : contract.allowed) {
