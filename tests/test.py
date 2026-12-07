@@ -35,9 +35,9 @@ class CheckerTests(unittest.TestCase):
                 self.assertEqual(parallel.stderr, serial.stderr)
         return serial
 
-    def check(self, body, code=0, contains=(), absent=()):
+    def check(self, body, code=0, contains=(), absent=(), *, options=()):
         (self.root / "unit.cpp").write_text(COMMON + body)
-        run = self.run_cli("unit.cpp", "--", *FLAGS)
+        run = self.run_cli(*options, "unit.cpp", "--", *FLAGS)
         self.assertEqual(run.returncode, code, run.stderr)
         for expected in contains:
             self.assertIn(expected, run.stderr)
@@ -45,12 +45,55 @@ class CheckerTests(unittest.TestCase):
             self.assertNotIn(excluded, run.stderr)
         return run.stderr
 
-    def test_explicit_contract_even_for_empty_body(self):
-        self.check("void f() {} void ok() noexcept {}", 1,
-                   ["[EX001] f needs explicit noexcept or EXCHECK(...)"], ["ok needs"])
+    def test_missing_contract_warning_is_opt_in(self):
+        body = "void f() {} void ok() noexcept {} EXCHECK(int) void declared();"
+        self.assertEqual(self.check(body), "")
+        for flag in ["-Wmissing-contract", "-Wall"]:
+            with self.subTest(flag=flag):
+                out = self.check(body, contains=["warning: [EX001] f needs explicit noexcept or EXCHECK(...)",
+                                                 "[-Wmissing-contract]"], options=[flag])
+                self.assertEqual(len(out.splitlines()), 1)
+
+    def test_missing_contract_warning_flags(self):
+        body = "void f() {throw 1;}"
+        for flags, severity in [
+                (["-Werror"], None),
+                (["-Wno-error=missing-contract"], None),
+                (["-Werror=missing-contract"], "error"),
+                (["-Wmissing-contract", "-Werror"], "error"),
+                (["-Werror", "-Wall"], "error"),
+                (["-Wall", "-Werror", "-Wno-error"], "warning"),
+                (["-Wmissing-contract", "-Wno-error=missing-contract", "-Werror"], "warning"),
+                (["-Werror=missing-contract", "-Wno-error"], "error"),
+                (["-Wall", "-Wno-missing-contract", "-Werror"], None),
+                (["-Wno-missing-contract", "-Wall"], None),
+                (["-Werror=missing-contract", "-Wno-missing-contract"], None),
+                (["-Wno-missing-contract", "-Werror=missing-contract"], "error")]:
+            with self.subTest(flags=flags):
+                out = self.check(body, 1 if severity == "error" else 0, options=flags)
+                if severity is None:
+                    self.assertEqual(out, "")
+                else:
+                    self.assertEqual(len(out.splitlines()), 1, out)
+                    self.assertIn(f"{severity}: [EX001] f ", out)
+                    setting = "-Werror=missing-contract" if severity == "error" else "-Wmissing-contract"
+                    self.assertIn(f"[{setting}]", out)
+
+    def test_invalid_warning_group_is_usage_error(self):
+        for flag in ["-Wunknown-group", "-Werror=unknown-group", "-Wno-error=unknown-group", "-Werror="]:
+            with self.subTest(flag=flag):
+                self.check("void f() {}", 2, options=[flag])
+
+    def test_warning_flags_after_separator_belong_to_clang(self):
+        (self.root / "unit.cpp").write_text("void f() {throw 1;}\n")
+        run = self.run_cli("unit.cpp", "--", "-Wall", "-Werror", *FLAGS)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stderr, "")
 
     def test_noexcept_false_is_incomplete(self):
-        self.check("void f() noexcept(false) {}", 1, ["[EX001]"])
+        body = "void f() noexcept(false) {}"
+        self.assertEqual(self.check(body), "")
+        self.check(body, contains=["warning: [EX001] f"], options=["-Wmissing-contract"])
 
     def test_computed_nonthrowing(self):
         self.check("constexpr bool flag = true; void f() noexcept(flag) {}")
@@ -144,8 +187,9 @@ class CheckerTests(unittest.TestCase):
 
     def test_unevaluated_discarded_and_lambda(self):
         self.check("int danger(); void f() noexcept {(void)noexcept(danger()); (void)sizeof(danger()); "
-                   "if constexpr(false){danger();} auto fn=[]() EXCHECK(int) {throw 1;}; (void)fn;}", 1,
-                   ["[EX001] danger"], ["[EX002]", "[EX003]"])
+                   "if constexpr(false){danger();} auto fn=[]() EXCHECK(int) {throw 1;}; (void)fn;}",
+                   contains=["warning: [EX001] danger"], absent=["[EX002]", "[EX003]"],
+                   options=["-Wmissing-contract"])
 
     def test_virtual_override_must_narrow(self):
         self.check(CLASSES + "struct X{EXCHECK(B) virtual void read()=0;};\n"
@@ -169,7 +213,7 @@ class CheckerTests(unittest.TestCase):
                    "void f() noexcept {R r;}", 1, ["f can reach", "call to R::~R", "note: throw int"])
 
     def test_implicit_nonthrowing_destructor_requires_spelling(self):
-        self.check("struct R { ~R() {} };", 1, ["[EX001] R::~R"])
+        self.check("struct R { ~R() {} };", contains=["warning: [EX001] R::~R"], options=["-Wmissing-contract"])
 
     def test_throw_list_on_implicitly_noexcept_destructor(self):
         self.check("struct R { EXCHECK(int) ~R() {} };", 1, ["[EX004]"])
@@ -194,8 +238,8 @@ class CheckerTests(unittest.TestCase):
                    ["f can reach its noexcept boundary with int", "operator()", "note: throw int"], ["EX001", "EX003"])
 
     def test_unannotated_lambda_is_reported_at_lambda(self):
-        self.check("void f() noexcept {auto x=[]() {}; (void)x;}", 1,
-                   ["[EX001]", "operator() needs"], ["f needs", "[EX002]"])
+        self.check("void f() noexcept {auto x=[]() {}; (void)x;}", contains=["warning: [EX001]", "operator() needs"],
+                   absent=["f needs", "[EX002]"], options=["-Wmissing-contract"])
 
     def test_new_is_unverified(self):
         self.check("int* f() noexcept {return new int;}", 1, ["[EX003]", "NewExpr"])
@@ -223,6 +267,35 @@ class CheckerTests(unittest.TestCase):
         include.mkdir(parents=True)
         (include / "dependency.hpp").write_text("#pragma once\nnamespace dep {\n" + declarations + "\n}\n")
         return str(include)
+
+    def test_unannotated_bodies_only_get_missing_contract_warnings(self):
+        include = self.write_external_header("void api();")
+        (self.root / "unit.cpp").write_text(
+            "#include <dependency.hpp>\n"
+            "void legacy(bool b, void (*p)()) {if(b) throw 1; p(); dep::api();}\n"
+            "template<class T> void unused(T t) {throw t;}\n")
+        args = ["unit.cpp", "--", "-isystem", include, *FLAGS]
+        run = self.run_cli(*args)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        warned = self.run_cli("-Wmissing-contract", *args)
+        self.assertEqual(warned.returncode, 0, warned.stderr)
+        self.assertEqual(len(warned.stderr.splitlines()), 2, warned.stderr)
+        self.assertIn("warning: [EX001] legacy ", warned.stderr)
+        self.assertIn("warning: [EX001] unused ", warned.stderr)
+
+    def test_external_and_indirect_effects_survive_unannotated_wrapper(self):
+        include = self.write_external_header("void read();")
+        (self.root / "unit.cpp").write_text(
+            "#include <dependency.hpp>\nvoid helper(void (*p)()) { p(); dep::read(); }\n"
+            "void checked(void (*p)()) noexcept { helper(p); }\n"
+            "void caught(void (*p)()) noexcept { try { helper(p); } catch(...) {} }\n")
+        run = self.run_cli("unit.cpp", "--", "-isystem", include, *FLAGS)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        errors = [line for line in run.stderr.splitlines() if ": error:" in line]
+        self.assertEqual(len(errors), 2, run.stderr)
+        self.assertIn("[EX003] checked:", run.stderr)
+        self.assertIn("[EX007] checked:", run.stderr)
+        self.assertIn("note: call to helper", run.stderr)
 
     def test_external_system_header_is_opaque_even_inside_project_root(self):
         include = self.write_external_header(
@@ -313,11 +386,11 @@ class CheckerTests(unittest.TestCase):
         (self.root / "sdk_project").mkdir()
         (self.root / "sdk_project" / "mine.cpp").write_text("void mine() {}\n")
         (self.root / "client.cpp").write_text("#include <dependency.hpp>\nvoid f() noexcept {dep::read();}\n")
-        run = self.compare_job_counts(1, "--external-dir", "sdk", "sdk/library.cpp",
+        run = self.compare_job_counts(1, "-Wmissing-contract", "--external-dir", "sdk", "sdk/library.cpp",
                                       "sdk_project/mine.cpp", "client.cpp", "--", "-I", include, *FLAGS)
         self.assertRegex(run.stderr, r"client\.cpp:2:\d+: error: \[EX007\]")
         self.assertIn("[EX001] mine needs", run.stderr)
-        self.assertNotRegex(run.stderr, r"(dependency\.hpp|library\.cpp):\d+:\d+: error:")
+        self.assertNotRegex(run.stderr, r"(dependency\.hpp|library\.cpp):\d+:\d+: (warning|error):")
         self.assertNotIn("[EX002]", run.stderr)
 
     def test_external_compile_commands_are_skipped_before_parsing(self):
@@ -419,12 +492,39 @@ class CheckerTests(unittest.TestCase):
                                                                      "-c", f, "-o", "ignored.o"])
                    for f in ["client.cpp", "source.cpp"]]
         (build / "compile_commands.json").write_text(json.dumps(entries))
-        run = self.compare_job_counts(1, "-p", "out")
+        run = self.compare_job_counts(1, "-Wmissing-contract", "-p", "out")
         self.assertIn("client does not cover U", run.stderr)
         self.assertRegex(run.stderr, r"client\.cpp:2:\d+: note: call to source")
         self.assertRegex(run.stderr, r"source\.cpp:2:\d+: note: throw U")
         self.assertNotIn("EX001", run.stderr)
         self.assertFalse((self.root / "ignored.o").exists())
+
+    def test_checked_caller_gets_trace_through_unannotated_chain_across_units(self):
+        (self.root / "api.hpp").write_text("struct Failure {};\nvoid helper();\n")
+        (self.root / "lib.cpp").write_text('#include "api.hpp"\n'
+            "static void leaf() {throw Failure{};}\nvoid helper() {leaf();}\n")
+        (self.root / "client.cpp").write_text(COMMON + '#include "api.hpp"\n'
+            "EXCHECK(int) void checked() {helper();}\n"
+            "EXCHECK(Failure) void covered() {helper();}\n"
+            "void caught() noexcept {try {helper();} catch (Failure&) {}}\n")
+        args = ["client.cpp", "lib.cpp", "--", *FLAGS]
+        run = self.compare_job_counts(1, *args)
+        self.assertEqual(run.stderr.count(": error:"), 1, run.stderr)
+        self.assertIn("[EX002] checked does not cover Failure", run.stderr)
+        self.assertRegex(run.stderr, r"client\.cpp:3:\d+: note: call to helper")
+        self.assertRegex(run.stderr, r"lib\.cpp:3:\d+: note: call to leaf")
+        self.assertRegex(run.stderr, r"lib\.cpp:2:\d+: note: throw Failure")
+        run = self.compare_job_counts(1, "-Wall", "-Werror", "-Wno-error=missing-contract", *args)
+        self.assertEqual(run.stderr.count(": error:"), 1, run.stderr)
+        self.assertIn("error: [EX002] checked ", run.stderr)
+        self.assertEqual(run.stderr.count("warning: [EX001] helper "), 1, run.stderr)
+        self.assertEqual(run.stderr.count("warning: [EX001] leaf "), 1, run.stderr)
+
+    def test_later_contract_covers_an_earlier_bare_declaration_across_units(self):
+        (self.root / "client.cpp").write_text(COMMON + "void api();\nEXCHECK(int) void checked() {api();}\n")
+        (self.root / "lib.cpp").write_text(COMMON + "EXCHECK(int) void api() {throw 1;}\n")
+        run = self.compare_job_counts(0, "-Werror=missing-contract", "client.cpp", "lib.cpp", "--", *FLAGS)
+        self.assertEqual(run.stderr, "")
 
     def test_internal_functions_in_files_with_same_basename(self):
         for folder, typ, val in [("left", "int", "1"), ("right", "double", "1.0")]:
@@ -480,7 +580,7 @@ class CheckerTests(unittest.TestCase):
         (self.root / "first.cpp").write_text("void unannotated() {}\n")
         (self.root / "second.cpp").write_text("MissingType1 x;\n")
         (self.root / "third.cpp").write_text("MissingType2 y;\n")
-        run = self.compare_job_counts(2, "first.cpp", "second.cpp", "third.cpp", "--", *FLAGS)
+        run = self.compare_job_counts(2, "-Wmissing-contract", "first.cpp", "second.cpp", "third.cpp", "--", *FLAGS)
         self.assertIn("MissingType1", run.stderr)
         self.assertIn("MissingType2", run.stderr)
         self.assertNotIn("[EX001]", run.stderr)
