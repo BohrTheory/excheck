@@ -5,8 +5,8 @@ template<class First, class... Others> struct exception_types {};
 }
 
 #if defined(__clang__)
-#define EXC_THROWS(...) \
+#define EXCHECK(...) \
     __attribute__((annotate("excheck.throws", ::excheck::detail::exception_types<__VA_ARGS__>{})))
 #else
-#define EXC_THROWS(...)
+#define EXCHECK(...)
 #endif
