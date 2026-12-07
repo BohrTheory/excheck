@@ -4,13 +4,13 @@ struct IoError {};
 struct DiskFull : IoError {};
 struct ParseError {};
 
-EXC_THROWS(IoError, ParseError)
+EXCHECK(IoError, ParseError)
 void decode(bool full) {
     if (full) throw DiskFull{};
     throw ParseError{};
 }
 
-EXC_THROWS(IoError)
+EXCHECK(IoError)
 void load(bool full) {
     decode(full);
 }
