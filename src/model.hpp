@@ -41,11 +41,21 @@ string typeName(CXType);
 string typeKey(CXType);
 
 enum class ExternalMode { noexceptOnly, ignore };
+struct WarningOptions {
+    bool allEnabled = false;
+    bool allAsErrors = false;
+    // A group-specific choice takes precedence over -Wall or -Werror in any order.
+    std::optional<bool> missingContract, missingContractAsError;
+
+    bool missingContractEnabled() const { return missingContract.value_or(allEnabled); }
+    bool missingContractIsError() const { return missingContractAsError.value_or(allAsErrors); }
+};
 struct AnalysisOptions {
     fs::path root;
     vector<fs::path> externalDirs;
     ExternalMode externalMode = ExternalMode::noexceptOnly;
     bool suppressExternal = false;
+    WarningOptions warnings;
 };
 
 enum class Kind { group, emit, unknown, call, externalCall, rethrow, attempt };
