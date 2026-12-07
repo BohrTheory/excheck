@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that the installed clangd offers an include edit inside EXC_THROWS."""
+"""Verify that the installed clangd offers an include edit inside EXCHECK."""
 import json
 import os
 from pathlib import Path
@@ -67,7 +67,7 @@ def verify(root, program, include):
     seed = root / "seed.cpp"
     seed.write_text('#include "disk_error.hpp"\nDiskError disk;\n')
     demo = root / "demo.cpp"
-    prefix = "EXC_THROWS(DiskE"
+    prefix = "EXCHECK(DiskE"
     demo.write_text('#include <excheck/throws.hpp>\n' + prefix + ")\nvoid load();\n")
     extra = shlex.split(os.environ.get("EXCHECK_TEST_CLANG_FLAGS", ""))
     entries = [dict(directory=str(root), file=str(f),
@@ -114,6 +114,5 @@ if __name__ == "__main__":
     program = os.environ.get("CLANGD") or shutil.which("clangd-19") or shutil.which("clangd")
     if not program:
         raise SystemExit("Install clangd or set CLANGD to its executable to run this LSP test.")
-    (project / "build").mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=project / "build") as directory:
+    with tempfile.TemporaryDirectory() as directory:
         verify(Path(directory), program, project / "include")

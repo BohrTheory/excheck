@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
-BINARY = PROJECT / "build" / "excheck"
+BINARY = Path(os.environ.get("EXCHECK_BIN", PROJECT / "build" / "excheck")).resolve()
 COMMON = '#include <excheck/throws.hpp>\n'
 CLASSES = "struct B {}; struct D : B {}; struct U {};\n"
 FLAGS = ["-I" + str(PROJECT / "include"), *shlex.split(os.environ.get("EXCHECK_TEST_CLANG_FLAGS", ""))]
@@ -17,7 +17,7 @@ FLAGS = ["-I" + str(PROJECT / "include"), *shlex.split(os.environ.get("EXCHECK_T
 
 class CheckerTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=PROJECT / "build")
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
@@ -46,7 +46,8 @@ class CheckerTests(unittest.TestCase):
         return run.stderr
 
     def test_explicit_contract_even_for_empty_body(self):
-        self.check("void f() {} void ok() noexcept {}", 1, ["[EX001] f needs"], ["ok needs"])
+        self.check("void f() {} void ok() noexcept {}", 1,
+                   ["[EX001] f needs explicit noexcept or EXCHECK(...)"], ["ok needs"])
 
     def test_noexcept_false_is_incomplete(self):
         self.check("void f() noexcept(false) {}", 1, ["[EX001]"])
@@ -55,60 +56,60 @@ class CheckerTests(unittest.TestCase):
         self.check("constexpr bool flag = true; void f() noexcept(flag) {}")
 
     def test_named_types_and_alias(self):
-        self.check(CLASSES + "using Alias=B; EXC_THROWS(Alias, int) void f(bool b) { if(b) throw D{}; throw 1; }")
+        self.check(CLASSES + "using Alias=B; EXCHECK(Alias, int) void f(bool b) { if(b) throw D{}; throw 1; }")
 
     def test_missing_type_has_real_location(self):
-        out = self.check(CLASSES + "EXC_THROWS(B) void f() { throw U{}; }\n",
+        out = self.check(CLASSES + "EXCHECK(B) void f() { throw U{}; }\n",
                          1, ["[EX002] f does not cover U", "note: throw U"])
         self.assertRegex(out, r"unit\.cpp:3:\d+: note: throw U")
 
     def test_no_user_or_arithmetic_conversions(self):
         self.check("struct F { operator int() const noexcept {return 1;} };\n"
-                   "EXC_THROWS(int) void f() { throw F{}; }\n"
-                   "EXC_THROWS(double) void g() { throw 1; }", 1,
+                   "EXCHECK(int) void f() { throw F{}; }\n"
+                   "EXCHECK(double) void g() { throw 1; }", 1,
                    ["f does not cover F", "g does not cover int"])
 
     def test_inaccessible_and_ambiguous_bases(self):
         self.check("struct B {}; struct L:B {}; struct R:B {}; struct Amb:L,R {}; "
                    "struct Priv:private B {}; struct Prot:protected B {};\n"
-                   "EXC_THROWS(B) void f(int n) {if(n==1) throw Priv{}; if(n==2) throw Prot{}; throw Amb{};}",
+                   "EXCHECK(B) void f(int n) {if(n==1) throw Priv{}; if(n==2) throw Prot{}; throw Amb{};}",
                    1, ["does not cover Priv", "does not cover Prot", "does not cover Amb"])
 
     def test_public_virtual_diamond_via_one_public_path(self):
         self.check("struct B {}; struct L:public virtual B {}; struct R:private virtual B {}; struct D:L,R {};\n"
-                   "EXC_THROWS(B) void f(D const& d) { throw d; }")
+                   "EXCHECK(B) void f(D const& d) { throw d; }")
 
     def test_pointer_and_nullptr(self):
-        self.check(CLASSES + "EXC_THROWS(const B*) void f(D* d, bool b) { if(b) throw d; throw nullptr; }\n"
-                   "EXC_THROWS(void*) void g(int* p) { throw p; }")
+        self.check(CLASSES + "EXCHECK(const B*) void f(D* d, bool b) { if(b) throw d; throw nullptr; }\n"
+                   "EXCHECK(void*) void g(int* p) { throw p; }")
 
     def test_deep_pointer_qualifications(self):
-        self.check("EXC_THROWS(const int* const*) void yes(int** x) { throw x; }\n"
-                   "EXC_THROWS(const int**) void no(int** x) { throw x; }", 1, ["no does not cover"], ["yes does not"])
+        self.check("EXCHECK(const int* const*) void yes(int** x) { throw x; }\n"
+                   "EXCHECK(const int**) void no(int** x) { throw x; }", 1, ["no does not cover"], ["yes does not"])
 
     def test_no_qualifier_drop(self):
-        self.check("EXC_THROWS(int*) void f(const int* p) {throw p;}", 1, ["does not cover const int *"])
+        self.check("EXCHECK(int*) void f(const int* p) {throw p;}", 1, ["does not cover const int *"])
 
     def test_function_and_member_pointer(self):
         self.check("struct S{int i;}; using F=void(*)(); using Safe=void(*)() noexcept;\n"
-                   "EXC_THROWS(F) void f(Safe p) {throw p;} "
-                   "EXC_THROWS(int S::*) void g() {throw nullptr;}")
+                   "EXCHECK(F) void f(Safe p) {throw p;} "
+                   "EXCHECK(int S::*) void g() {throw nullptr;}")
 
     def test_mutable_pointer_reference_handler(self):
-        self.check(CLASSES + "EXC_THROWS(U) void f(D* p) {try {throw p;} catch(B*&) {}}\n"
+        self.check(CLASSES + "EXCHECK(U) void f(D* p) {try {throw p;} catch(B*&) {}}\n"
                    "void g(D* p) noexcept { try {throw p;} catch(B* const&) {} }",
                    1, ["f does not cover D *"], ["g can reach"])
 
     def test_catch_order_and_siblings(self):
-        self.check(CLASSES + "EXC_THROWS(U) void f() { try {throw D{};} catch(D&) {throw U{};} "
+        self.check(CLASSES + "EXCHECK(U) void f() { try {throw D{};} catch(D&) {throw U{};} "
                    "catch(B&) {throw 1;} catch(...) {throw 2;} }")
 
     def test_rethrow_preserves_derived_type(self):
-        self.check(CLASSES + "EXC_THROWS(U) void f() {try {throw D{};} catch(B const&) {throw;}}",
+        self.check(CLASSES + "EXCHECK(U) void f() {try {throw D{};} catch(B const&) {throw;}}",
                    1, ["does not cover D", "note: rethrow", "note: throw D"])
 
     def test_throw_caught_variable_slices(self):
-        self.check(CLASSES + "EXC_THROWS(D) void f() {try {throw D{};} catch(B const& e) {throw e;}}",
+        self.check(CLASSES + "EXCHECK(D) void f() {try {throw D{};} catch(B const& e) {throw e;}}",
                    1, ["does not cover B"], ["does not cover D"])
 
     def test_nonthrowing_boundary_is_local(self):
@@ -116,24 +117,24 @@ class CheckerTests(unittest.TestCase):
                    1, ["inner can reach its noexcept boundary with int"], ["outer can reach"])
 
     def test_self_and_mutual_recursion(self):
-        out = self.check(CLASSES + "EXC_THROWS(B) void z(bool);\n"
-                         "EXC_THROWS(B) void a(bool b) { z(b); }\n"
-                         "EXC_THROWS(B) void z(bool b) {if(b) a(false); else throw U{};}",
+        out = self.check(CLASSES + "EXCHECK(B) void z(bool);\n"
+                         "EXCHECK(B) void a(bool b) { z(b); }\n"
+                         "EXCHECK(B) void z(bool b) {if(b) a(false); else throw U{};}",
                          1, ["a does not cover U", "z does not cover U", "note: call to z"])
         self.assertLess(out.count("note:"), 6)
 
     def test_opaque_contract_and_partial_handlers(self):
-        self.check(CLASSES + "EXC_THROWS(B) void api();\n"
-                   "EXC_THROWS(B) void f() {try {api();} catch(D&) {throw U{};}}", 1,
+        self.check(CLASSES + "EXCHECK(B) void api();\n"
+                   "EXCHECK(B) void f() {try {api();} catch(D&) {throw U{};}}", 1,
                    ["f does not cover U", "note: throw U"])
 
     def test_visible_definition_does_not_weaken_public_contract(self):
-        self.check(CLASSES + "EXC_THROWS(B) void api() {throw D{};}\n"
-                   "EXC_THROWS(D) void client(){api();}", 1,
+        self.check(CLASSES + "EXCHECK(B) void api() {throw D{};}\n"
+                   "EXCHECK(D) void client(){api();}", 1,
                    ["client does not cover B", "note: api declares B"], ["does not cover D"])
 
     def test_indirect_unknown_and_catchall(self):
-        self.check(CLASSES + "EXC_THROWS(B) void f(void (*p)()) {p();}\n"
+        self.check(CLASSES + "EXCHECK(B) void f(void (*p)()) {p();}\n"
                    "void caught(void (*p)()) noexcept {try {p();} catch(...) {}}\n"
                    "void safe(void (*p)() noexcept) noexcept {p();}", 1,
                    ["[EX003] f:", "indirect"], ["[EX003] caught", "[EX003] safe"])
@@ -143,45 +144,45 @@ class CheckerTests(unittest.TestCase):
 
     def test_unevaluated_discarded_and_lambda(self):
         self.check("int danger(); void f() noexcept {(void)noexcept(danger()); (void)sizeof(danger()); "
-                   "if constexpr(false){danger();} auto fn=[]() EXC_THROWS(int) {throw 1;}; (void)fn;}", 1,
+                   "if constexpr(false){danger();} auto fn=[]() EXCHECK(int) {throw 1;}; (void)fn;}", 1,
                    ["[EX001] danger"], ["[EX002]", "[EX003]"])
 
     def test_virtual_override_must_narrow(self):
-        self.check(CLASSES + "struct X{EXC_THROWS(B) virtual void read()=0;};\n"
-                   "struct Y:X {EXC_THROWS(D) void read() override;};\n"
-                   "struct Z:X {EXC_THROWS(U) void read() override;};\n"
-                   "EXC_THROWS(B) void f(X& x){x.read();}", 1, ["[EX005] Z::read", "overridden declaration X::read"],
+        self.check(CLASSES + "struct X{EXCHECK(B) virtual void read()=0;};\n"
+                   "struct Y:X {EXCHECK(D) void read() override;};\n"
+                   "struct Z:X {EXCHECK(U) void read() override;};\n"
+                   "EXCHECK(B) void f(X& x){x.read();}", 1, ["[EX005] Z::read", "overridden declaration X::read"],
                    ["[EX005] Y", "[EX003] f"])
 
     def test_dynamic_dispatch_uses_interface_even_with_body(self):
-        self.check(CLASSES + "struct X{EXC_THROWS(B) virtual void run() {}}; "
+        self.check(CLASSES + "struct X{EXCHECK(B) virtual void run() {}}; "
                    "void f(X& x) noexcept {x.run();}", 1,
                    ["f can reach its noexcept boundary with B", "virtual call to X::run", "X::run declares B"])
 
     def test_default_argument_runs_at_call(self):
-        self.check("EXC_THROWS(int) int bad() { throw 1; } void g(int = bad()) noexcept {}\n"
+        self.check("EXCHECK(int) int bad() { throw 1; } void g(int = bad()) noexcept {}\n"
                    "void a() noexcept {g();} void b() noexcept {g(2);}", 1,
                    ["a can reach", "default argument of g", "note: throw int"], ["b can reach", "g can reach"])
 
     def test_explicit_destructor_and_raii(self):
-        self.check("struct R { EXC_THROWS(int) ~R() noexcept(false){throw 1;} }; "
+        self.check("struct R { EXCHECK(int) ~R() noexcept(false){throw 1;} }; "
                    "void f() noexcept {R r;}", 1, ["f can reach", "call to R::~R", "note: throw int"])
 
     def test_implicit_nonthrowing_destructor_requires_spelling(self):
         self.check("struct R { ~R() {} };", 1, ["[EX001] R::~R"])
 
     def test_throw_list_on_implicitly_noexcept_destructor(self):
-        self.check("struct R { EXC_THROWS(int) ~R() {} };", 1, ["[EX004]"])
+        self.check("struct R { EXCHECK(int) ~R() {} };", 1, ["[EX004]"])
 
     def test_declaration_conflict(self):
-        self.check("EXC_THROWS(int) void f(); EXC_THROWS(double) void f() {}", 1, ["[EX004]", "conflicting"])
+        self.check("EXCHECK(int) void f(); EXCHECK(double) void f() {}", 1, ["[EX004]", "conflicting"])
 
     def test_template_is_visible_limitation(self):
-        self.check("template<class T> EXC_THROWS(T) void f(T t) {throw t;}", 1, ["[EX006]"])
+        self.check("template<class T> EXCHECK(T) void f(T t) {throw t;}", 1, ["[EX006]"])
 
     def test_instantiated_function_templates_have_actual_effects(self):
-        self.check(CLASSES + "template<class T> EXC_THROWS(T) void raise(T t) {throw t;}\n"
-                   "EXC_THROWS(B) void f() {raise(D{}); raise(1);}", 1,
+        self.check(CLASSES + "template<class T> EXCHECK(T) void raise(T t) {throw t;}\n"
+                   "EXCHECK(B) void f() {raise(D{}); raise(1);}", 1,
                    ["f does not cover int", "call to raise", "note: throw int"], ["[EX006]", "does not cover D"])
 
     def test_instantiated_noexcept_body_is_checked(self):
@@ -189,7 +190,7 @@ class CheckerTests(unittest.TestCase):
                    "void g() noexcept {nope(1);}", 1, ["noexcept boundary with int"], ["g can reach", "[EX006]"])
 
     def test_lambda_has_own_contract_and_call_trace(self):
-        self.check("void f() noexcept {auto x=[]() EXC_THROWS(int) {throw 1;}; x();}", 1,
+        self.check("void f() noexcept {auto x=[]() EXCHECK(int) {throw 1;}; x();}", 1,
                    ["f can reach its noexcept boundary with int", "operator()", "note: throw int"], ["EX001", "EX003"])
 
     def test_unannotated_lambda_is_reported_at_lambda(self):
@@ -200,13 +201,13 @@ class CheckerTests(unittest.TestCase):
         self.check("int* f() noexcept {return new int;}", 1, ["[EX003]", "NewExpr"])
 
     def test_hidden_range_operations(self):
-        self.check("struct R { EXC_THROWS(int) int* begin(); int* end() noexcept; }; "
+        self.check("struct R { EXCHECK(int) int* begin(); int* end() noexcept; }; "
                    "void f(R& r) noexcept {for(auto i:r) (void)i;}\n"
                    "void a(int (&r)[3]) noexcept {for(auto i:r) (void)i;}", 1,
                    ["[EX003] f:", "range-for"], ["[EX003] a:"])
 
     def test_aggregate_default_member_initializer(self):
-        self.check("EXC_THROWS(int) int bad() {throw 1;} struct S {int x=bad();};\n"
+        self.check("EXCHECK(int) int bad() {throw 1;} struct S {int x=bad();};\n"
                    "void f() noexcept {S s{};} void ok() noexcept {S s{1};}", 1,
                    ["f can reach", "default member initializer", "throw int"], ["ok can reach"])
 
@@ -215,7 +216,7 @@ class CheckerTests(unittest.TestCase):
                    ["S::S can reach", "implicit rethrow", "note: throw int"])
 
     def test_standard_exception_family(self):
-        self.check("#include <stdexcept>\nEXC_THROWS(std::exception) void f(std::runtime_error const& e){throw e;}")
+        self.check("#include <stdexcept>\nEXCHECK(std::exception) void f(std::runtime_error const& e){throw e;}")
 
     def write_external_header(self, declarations):
         include = self.root / "sdk" / "include"
@@ -228,7 +229,7 @@ class CheckerTests(unittest.TestCase):
             "inline int read() { return 7; }\n"
             "template<class T> void work(T) { throw 1; }\n"
             "inline void safe() noexcept(true) {}\n"
-            "EXC_THROWS(int) inline void annotated() noexcept(false) {throw 1;}")
+            "EXCHECK(int) inline void annotated() noexcept(false) {throw 1;}")
         (self.root / "unit.cpp").write_text(COMMON + "#include <dependency.hpp>\n"
             "void unguarded() noexcept {dep::read();}\n"
             "void typed() noexcept {try {dep::annotated();} catch(int) {}}\n"
@@ -336,7 +337,7 @@ class CheckerTests(unittest.TestCase):
 
     def test_ignoring_external_effect_preserves_project_arguments_and_defaults(self):
         include = self.write_external_header("void take(int); void defaulted(int = ::arg()) noexcept;")
-        (self.root / "unit.cpp").write_text(COMMON + "EXC_THROWS(int) int arg() {throw 1;}\n"
+        (self.root / "unit.cpp").write_text(COMMON + "EXCHECK(int) int arg() {throw 1;}\n"
             "#include <dependency.hpp>\n"
             "void literal() noexcept {dep::take(0);}\n"
             "void explicit_arg() noexcept {dep::take(arg());}\n"
@@ -355,9 +356,9 @@ class CheckerTests(unittest.TestCase):
         (self.root / "unit.cpp").write_text(COMMON + "#include <dependency.hpp>\n"
             "struct Work {\n"
             "  // excheck-suppress EX007\n"
-            "  EXC_THROWS(int) void apply() {dep::read();}\n"
+            "  EXCHECK(int) void apply() {dep::read();}\n"
             "};\n"
-            "EXC_THROWS(int) void wrapper(Work& w) {w.apply();}\n"
+            "EXCHECK(int) void wrapper(Work& w) {w.apply();}\n"
             'constexpr auto text = "// excheck-suppress EX007";\n'
             "void unsuppressed() noexcept {dep::read();}\n"
             "// excheck-suppress EX007\n"
@@ -372,9 +373,9 @@ class CheckerTests(unittest.TestCase):
 
     def test_suppressed_declaration_across_units(self):
         include = self.write_external_header("void read();")
-        (self.root / "api.hpp").write_text(COMMON + "// excheck-suppress EX007\nEXC_THROWS(int) void wrapped();\n")
+        (self.root / "api.hpp").write_text(COMMON + "// excheck-suppress EX007\nEXCHECK(int) void wrapped();\n")
         (self.root / "lib.cpp").write_text('#include "api.hpp"\n#include <dependency.hpp>\nvoid wrapped() {dep::read();}\n')
-        (self.root / "client.cpp").write_text('#include "api.hpp"\nEXC_THROWS(int) void client() {wrapped();}\n')
+        (self.root / "client.cpp").write_text('#include "api.hpp"\nEXCHECK(int) void client() {wrapped();}\n')
         run = self.compare_job_counts(1, "--external-dir", "sdk", "client.cpp", "lib.cpp", "--", "-I", include, *FLAGS)
         self.assertEqual(run.stderr.count("[EX007]"), 1, run.stderr)
         self.assertRegex(run.stderr, r"client\.cpp:2:\d+: error: \[EX007\]")
@@ -404,14 +405,14 @@ class CheckerTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 2, run.stderr)
 
     def test_bad_cpp_is_an_input_error(self):
-        self.check("EXC_THROWS(Missing) void f();", 2, ["Missing"], ["[EX001]"])
+        self.check("EXCHECK(Missing) void f();", 2, ["Missing"], ["[EX001]"])
 
     def test_multifile_database_and_header_inheritance(self):
         inc = self.root / "local"
         inc.mkdir()
-        (inc / "api.hpp").write_text(COMMON + CLASSES + "EXC_THROWS(B) void source();\n")
+        (inc / "api.hpp").write_text(COMMON + CLASSES + "EXCHECK(B) void source();\n")
         (self.root / "source.cpp").write_text('#include "api.hpp"\nvoid source(){throw U{};}\n')
-        (self.root / "client.cpp").write_text('#include "api.hpp"\nEXC_THROWS(B) void client(){source();}\n')
+        (self.root / "client.cpp").write_text('#include "api.hpp"\nEXCHECK(B) void client(){source();}\n')
         build = self.root / "out"
         build.mkdir()
         entries = [dict(directory=str(self.root), file=f, arguments=["c++", "-std=c++20", "-Ilocal", *FLAGS,
@@ -429,17 +430,17 @@ class CheckerTests(unittest.TestCase):
         for folder, typ, val in [("left", "int", "1"), ("right", "double", "1.0")]:
             (self.root / folder).mkdir()
             (self.root / folder / "part.cpp").write_text(
-                COMMON + f"EXC_THROWS({typ}) static void impl() {{throw {val};}}\n"
-                + f"EXC_THROWS({typ}) void {folder}() {{impl();}}\n")
+                COMMON + f"EXCHECK({typ}) static void impl() {{throw {val};}}\n"
+                + f"EXCHECK({typ}) void {folder}() {{impl();}}\n")
         self.compare_job_counts(0, "left/part.cpp", "right/part.cpp", "--", *FLAGS)
 
     def test_base_relations_from_a_separate_unit(self):
         (self.root / "types.cpp").write_text("struct B {}; struct D : B {}; struct P : private B {};\n")
         (self.root / "client.cpp").write_text(COMMON + "struct B; struct D; struct P;\n"
-            "EXC_THROWS(D) void object_api(); EXC_THROWS(D*) void ptr_api(); EXC_THROWS(P) void private_api();\n"
-            "EXC_THROWS(B) void object_ok() {object_api();}\n"
-            "EXC_THROWS(const B*) void ptr_ok() {ptr_api();}\n"
-            "EXC_THROWS(B) void bad() {private_api();}\n")
+            "EXCHECK(D) void object_api(); EXCHECK(D*) void ptr_api(); EXCHECK(P) void private_api();\n"
+            "EXCHECK(B) void object_ok() {object_api();}\n"
+            "EXCHECK(const B*) void ptr_ok() {ptr_api();}\n"
+            "EXCHECK(B) void bad() {private_api();}\n")
         run = self.compare_job_counts(1, "client.cpp", "types.cpp", "--", *FLAGS)
         self.assertIn("bad does not cover P", run.stderr)
         self.assertNotIn("object_ok does not cover", run.stderr)
@@ -448,8 +449,8 @@ class CheckerTests(unittest.TestCase):
     def test_build_variants_keep_distinct_effects_from_one_header(self):
         # Two targets compile the same input under different preprocessor flags.
         # The throw location and function identity are identical in both.
-        (self.root / "common.hpp").write_text(COMMON + "EXC_THROWS(int) inline void step() { throw BAD{}; }\n")
-        (self.root / "unit.cpp").write_text('#include "common.hpp"\nEXC_THROWS(int) void run() {step();}\n')
+        (self.root / "common.hpp").write_text(COMMON + "EXCHECK(int) inline void step() { throw BAD{}; }\n")
+        (self.root / "unit.cpp").write_text('#include "common.hpp"\nEXCHECK(int) void run() {step();}\n')
         commands = [dict(directory=str(self.root), file="unit.cpp",
                          arguments=["c++", *FLAGS, "-DBAD=" + typ, "-c", "unit.cpp", "-o", typ + ".o"])
                     for typ in ("bool", "double")]
@@ -469,7 +470,7 @@ class CheckerTests(unittest.TestCase):
             (include / "config.hpp").write_text(f"using Error = {typ};\n")
             source = self.root / (folder + ".cpp")
             source.write_text(COMMON + '#include <config.hpp>\n' +
-                              f"EXC_THROWS({typ}) void {folder}() {{throw Error{{}};}}\n")
+                              f"EXCHECK({typ}) void {folder}() {{throw Error{{}};}}\n")
             commands.append(dict(directory=str(directory), file=str(source),
                                  arguments=["c++", "-Iheaders", *FLAGS, "-c", str(source)]))
         (self.root / "compile_commands.json").write_text(json.dumps(commands))
