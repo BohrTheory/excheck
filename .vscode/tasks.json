@@ -5,7 +5,7 @@
       "label": "Excheck — проверить активный .cpp",
       "type": "process",
       "command": "${workspaceFolder}/build/excheck",
-      "args": ["--root", "${workspaceFolder}", "${file}", "--", "-I${workspaceFolder}/include"],
+      "args": ["--root", "${workspaceFolder}", "${file}", "--", "-I${workspaceFolder}/excheck_include"],
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": [
         {

@@ -20,7 +20,9 @@ void reset() noexcept;
 
 ## Сборка и установка
 
-Для сборки анализатора нужны CMake 3.21 или новее, компилятор C++20 и заголовки с библиотекой libclang 19. На Debian и Ubuntu с LLVM 19 зависимости можно установить через `sudo apt install build-essential cmake libclang-19-dev`. Для тестов нужен Python 3. [Пакет Debian](https://packages.debian.org/trixie/amd64/libclang-19-dev/filelist) · [Пакет Ubuntu](https://packages.ubuntu.com/en/noble-updates/libclang-19-dev)
+Для сборки анализатора нужны CMake 3.21 или новее, компилятор C++20 и заголовки с библиотекой libclang 19. На Debian и Ubuntu с LLVM 19 зависимости можно установить через `sudo apt install build-essential cmake libclang-19-dev`. [Пакет Debian](https://packages.debian.org/trixie/amd64/libclang-19-dev/filelist) · [Пакет Ubuntu](https://packages.ubuntu.com/en/noble-updates/libclang-19-dev)
+
+При `BUILD_TESTING=ON` CMake подключает библиотечные тесты, если доступен GoogleTest (`libgtest-dev` на Debian/Ubuntu, `googletest` в Homebrew), и интеграционные тесты, если доступен Python 3. При необходимости укажите префикс установки GoogleTest через `CMAKE_PREFIX_PATH`.
 
 Команды ниже собирают Excheck и устанавливают его в `/usr/local`.
 
@@ -75,7 +77,7 @@ add_custom_target(check-exceptions
 
 Её можно вызвать командой `cmake --build build --target check-exceptions`. Для `compile_commands.json` используйте генератор Ninja или Unix Makefiles.
 
-Чтобы попробовать проверку на демонстрационном файле из этого репозитория, выполните `excheck examples/demo.cpp -- -Iinclude`. В примере `DiskFull` покрывается через `IoError`, а `ParseError` выходит из `load` и отсутствует в её контракте. Анализатор завершится с кодом 1 со следующей трассой.
+Чтобы попробовать проверку на демонстрационном файле из этого репозитория, выполните `excheck examples/demo.cpp -- -Iexcheck_include`. В примере `DiskFull` покрывается через `IoError`, а `ParseError` выходит из `load` и отсутствует в её контракте. Анализатор завершится с кодом 1 со следующей трассой.
 
 ```text
 demo.cpp:14:6: error: [EX002] load does not cover ParseError

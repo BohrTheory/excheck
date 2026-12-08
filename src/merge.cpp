@@ -12,7 +12,7 @@ static bool sameBody(const Op& a, const Op& b) {
            std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), sameBody);
 }
 
-void Checker::merge(Checker&& unit) {
+void Checker::Impl::merge(Impl&& unit) {
     types_.merge(std::move(unit.types_));
     diagnostics.merge(unit.diagnostics);
     usedPatterns_.merge(unit.usedPatterns_);

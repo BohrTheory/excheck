@@ -50,7 +50,7 @@ static bool possibleOverlap(Type a, Type b) {
            ((a.kind() == CXType_Pointer || a.kind() == CXType_MemberPointer) &&
             (b.kind() == CXType_Pointer || b.kind() == CXType_MemberPointer));
 }
-Effects Checker::eval(const Op& op, const Effects& active) const {
+Effects Checker::Impl::eval(const Op& op, const Effects& active) const {
     Effects result;
     switch (op.kind) {
     case Kind::group:
@@ -64,7 +64,7 @@ Effects Checker::eval(const Op& op, const Effects& active) const {
         insert(result, {Type{}, false, {{op.at, op.text}}});
         break;
     case Kind::externalCall:
-        if (options_.externalMode != ExternalMode::ignore)
+        if (options_->externalMode != ExternalMode::ignore)
             insert(result, {Type{}, false, {{op.at, "potentially throwing external operation: " + op.text}}, false, true});
         break;
     case Kind::rethrow:
@@ -202,7 +202,7 @@ vector<vector<size_t>> dependencyOrder(vector<CallNode>& graph) {
 }
 }
 
-void Checker::run() {
+void Checker::Impl::run() {
     for (auto& pattern : templateBodies_) {
         if (usedPatterns_.contains(pattern)) continue;
         const auto& fn = functions_.at(pattern);
@@ -217,14 +217,14 @@ void Checker::run() {
         // Redeclarations and bodies from all translation units have been merged.
         // Unannotated functions contribute effects to checked callers.
         if (!fn.contract.present) {
-            if (options_.warnings.missingContractEnabled())
+            if (options_->warnings.missingContractEnabled())
                 diagnostics.insert({fn.at, "EX001", fn.label + " needs explicit noexcept or EXCHECK(...)", {}});
             return;
         }
         std::map<string, Effect> missing;
         for (auto& [kind, e] : summaries_[key]) {
             if (e.externalUnknown) {
-                if (!fn.suppressExternal && !options_.suppressExternal)
+                if (!fn.suppressExternal && !options_->suppressExternal)
                     diagnostics.insert({fn.at, "EX007", fn.label +
                         ": an external exception of unknown type can escape. Handle it with catch (...)", e.trace});
             } else if (e.type.kind() == CXType_Invalid)

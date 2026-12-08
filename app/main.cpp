@@ -1,18 +1,31 @@
-#include "model.hpp"
-#include "scope.hpp"
+#include "excheck/analysis.hpp"
+#include "excheck/detail/clang_string.hpp"
+#include "excheck/scope.hpp"
 #include <clang-c/CXCompilationDatabase.h>
 
 #include <algorithm>
 #include <charconv>
 #include <condition_variable>
+#include <exception>
+#include <filesystem>
 #include <iostream>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace xc;
+namespace fs = std::filesystem;
+using std::string;
+using std::vector;
+
 struct Input { fs::path file, directory; vector<string> flags; };
 struct Index {
     CXIndex index = clang_createIndex(0, 0);
@@ -90,7 +103,7 @@ string parse(CXIndex index, Checker& unit, const Input& input, const vector<stri
         }
         clang_disposeDiagnostic(d);
     }
-    if (ok) unit.index(clang_getTranslationUnitCursor(tu));
+    if (ok) unit.index(tu);
     return errors.str();
 }
 
@@ -102,15 +115,12 @@ size_t jobCount(std::string_view value) {
     return count;
 }
 
-bool indexProject(Checker& project, const AnalysisOptions& options, const vector<Input>& inputs,
-                  const vector<string>& flags, size_t jobs) {
+bool indexProject(Checker& project, const vector<Input>& inputs, const vector<string>& flags, size_t jobs) {
     std::mutex mutex;
     std::condition_variable turn;
     size_t next = 0, toMerge = 0;
     bool parsed = true;
     std::exception_ptr failure;
-    Checker typePool(options);
-    project.shareTypes(typePool);
     auto worker = [&] {
         try {
             Index index;
@@ -122,8 +132,7 @@ bool indexProject(Checker& project, const AnalysisOptions& options, const vector
                     if (failure || next == inputs.size()) return;
                     id = next++;
                 }
-                Checker unit(options);
-                unit.shareTypes(typePool);
+                auto unit = project.makeUnit();
                 auto errors = parse(index.index, unit, inputs[id], flags);
                 // parse() already released the AST. Keep at most one waiting
                 // summary per worker and merge in compilation database order.
@@ -251,10 +260,9 @@ int main(int argc, char** argv) try {
         return 0;
     }
     Checker checker(options);
-    if (!indexProject(checker, options, inputs, flags, jobs)) return 2;
-    checker.run();
+    if (!indexProject(checker, inputs, flags, jobs)) return 2;
     bool hasErrors = false;
-    for (const auto& d : checker.diagnostics) {
+    for (const auto& d : checker.run()) {
         bool missingContract = d.code == "EX001";
         bool isError = !missingContract || options.warnings.missingContractIsError();
         hasErrors |= isError;

@@ -115,4 +115,4 @@ if __name__ == "__main__":
     if not program:
         raise SystemExit("Install clangd or set CLANGD to its executable to run this LSP test.")
     with tempfile.TemporaryDirectory() as directory:
-        verify(Path(directory), program, project / "include")
+        verify(Path(directory).resolve(), program, project / "excheck_include")

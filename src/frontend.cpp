@@ -1,5 +1,5 @@
 #include "model.hpp"
-#include "scope.hpp"
+#include "excheck/scope.hpp"
 
 #include <algorithm>
 
@@ -31,11 +31,11 @@ static bool insideTemplate(CXCursor c) {
             c.kind == CXCursor_ClassTemplatePartialSpecialization) return true;
     return false;
 }
-bool Checker::owned(CXCursor c) const {
+bool Checker::Impl::owned(CXCursor c) const {
     if (clang_Location_isInSystemHeader(clang_getCursorLocation(c))) return false;
-    return inProject(location(c).file, options_.root, options_.externalDirs);
+    return inProject(location(c).file, options_->root, options_->externalDirs);
 }
-void Checker::index(CXCursor tu) {
+void Checker::Impl::index(CXCursor tu) {
     for (auto c : children(tu)) collect(c);
     // Finish all work that needs libclang cursors while this TU is alive.
     while (!pendingBodies_.empty()) {
@@ -64,7 +64,7 @@ void Checker::index(CXCursor tu) {
     types_.finishTU();
     suppressions_.clear();
 }
-void Checker::collect(CXCursor c) {
+void Checker::Impl::collect(CXCursor c) {
     if (!owned(c)) return;
     if (functionKind(c.kind)) {
         if (!clang_CXXMethod_isDeleted(c)) recordFunction(c);
@@ -91,7 +91,7 @@ static bool spellsNoexcept(CXCursor c) {
     }
     return false;
 }
-Contract Checker::contractOf(CXCursor c) {
+Contract Checker::Impl::contractOf(CXCursor c) {
     Contract result;
     result.nothrow = nonthrowing(clang_getCursorType(c));
     result.present = result.nothrow;
@@ -121,7 +121,7 @@ static bool sameContract(const Contract& a, const Contract& b) {
     for (const auto& t : b.allowed) right.insert(typeKey(t));
     return left == right;
 }
-Function& Checker::declare(const string& id, const string& label, const Location& at, const Contract& contract) {
+Function& Checker::Impl::declare(const string& id, const string& label, const Location& at, const Contract& contract) {
     auto [it, fresh] = functions_.try_emplace(id);
     auto& fn = it->second;
     if (fresh) {
@@ -137,7 +137,7 @@ Function& Checker::declare(const string& id, const string& label, const Location
     }
     return fn;
 }
-void Checker::recordFunction(CXCursor c) {
+void Checker::Impl::recordFunction(CXCursor c) {
     if (!owned(c)) return;
     const auto at = location(c);
     const auto id = usr(c), label = name(c);
@@ -155,7 +155,7 @@ void Checker::recordFunction(CXCursor c) {
             diagnostics.insert({at, "EX004", "invalid contract entry " + t.spelling(), {}});
     }
     auto& fn = declare(id, label, at, contract);
-    if (options_.externalMode != ExternalMode::ignore && !options_.suppressExternal)
+    if (options_->externalMode != ExternalMode::ignore && !options_->suppressExternal)
         fn.suppressExternal |= suppressions_.externalFor(c);
     if (c.kind == CXCursor_CXXMethod || c.kind == CXCursor_Destructor) {
         CXCursor* bases{};
@@ -189,11 +189,11 @@ static bool standardTemplateInstance(CXCursor decl) {
             return spelling(p) == "std";
     return false;
 }
-Op Checker::call(CXCursor target, CXCursor site) {
+Op Checker::Impl::call(CXCursor target, CXCursor site) {
     if (!functionKind(target.kind))
         return makeOp(Kind::unknown, location(site), "unresolved call");
     if (!owned(target)) {
-        if (options_.externalMode == ExternalMode::ignore || nonthrowing(clang_getCursorType(target))) return {};
+        if (options_->externalMode == ExternalMode::ignore || nonthrowing(clang_getCursorType(target))) return {};
         if (target.kind == CXCursor_Destructor && standardTemplateInstance(clang_getCursorSemanticParent(target))) return {};
         return makeOp(Kind::externalCall, location(site), name(target));
     }
@@ -222,12 +222,12 @@ static vector<CXCursor> externalMembers(CXCursor decl, vector<CXCursor> members)
     if (!clang_Cursor_isNull(definition)) return children(definition);
     return members;
 }
-Op Checker::implicitInit(CXType t, CXCursor site, const string& context) {
+Op Checker::Impl::implicitInit(CXType t, CXCursor site, const string& context) {
     auto decl = types_.definition(t);
     auto named = clang_getTypeDeclaration(t);
     if (clang_Cursor_isNull(named) || owned(named))
         return makeOp(Kind::unknown, location(site), context + typeName(t));
-    if (options_.externalMode == ExternalMode::ignore) return {};
+    if (options_->externalMode == ExternalMode::ignore) return {};
     if (clang_Cursor_isNull(decl)) return makeOp(Kind::externalCall, location(site), context + typeName(t));
     auto members = externalMembers(decl, children(decl));
     bool hasConstructor = false, implicitMayThrow = false;
@@ -249,7 +249,7 @@ Op Checker::implicitInit(CXType t, CXCursor site, const string& context) {
     if (!hasConstructor && !implicitMayThrow && clang_Cursor_isNull(clang_getSpecializedCursorTemplate(decl))) return {};
     return makeOp(Kind::externalCall, location(site), context + typeName(t));
 }
-Op Checker::cleanup(CXType t, CXCursor site) {
+Op Checker::Impl::cleanup(CXType t, CXCursor site) {
     t = clang_getCanonicalType(t);
     if (auto element = clang_getArrayElementType(t); element.kind != CXType_Invalid)
         return cleanup(element, site);
@@ -257,7 +257,7 @@ Op Checker::cleanup(CXType t, CXCursor site) {
     auto decl = types_.definition(t);
     auto named = clang_getTypeDeclaration(t);
     bool foreign = !clang_Cursor_isNull(named) && !owned(named);
-    if (foreign && options_.externalMode == ExternalMode::ignore) return {};
+    if (foreign && options_->externalMode == ExternalMode::ignore) return {};
     if (clang_Cursor_isNull(decl))
         return makeOp(foreign ? Kind::externalCall : Kind::unknown, location(site), "unknown destructor of " + typeName(t));
     auto members = children(decl);
@@ -293,7 +293,7 @@ Op Checker::cleanup(CXType t, CXCursor site) {
 // Default expressions are evaluated by the caller, even on a noexcept
 // callee. Keep project calls in these expressions in the project graph. An
 // operation authored in a foreign header has no project throw contract.
-Op Checker::initializer(CXCursor expr, CXCursor site, string label) {
+Op Checker::Impl::initializer(CXCursor expr, CXCursor site, string label) {
     auto group = makeOp(Kind::group, location(site), std::move(label));
     auto value = lower(expr);
     if (!owned(expr)) {
@@ -302,7 +302,7 @@ Op Checker::initializer(CXCursor expr, CXCursor site, string label) {
             auto* op = work.back();
             work.pop_back();
             if (op->kind == Kind::emit || op->kind == Kind::unknown || op->kind == Kind::rethrow) {
-                if (options_.externalMode == ExternalMode::ignore) {
+                if (options_->externalMode == ExternalMode::ignore) {
                     *op = {};
                     continue;
                 }
@@ -324,7 +324,7 @@ static bool endsHandler(CXCursor c) {
     }
     return false;
 }
-Op Checker::body(CXCursor c) {
+Op Checker::Impl::body(CXCursor c) {
     Op initial, statements;
     CXCursor functionTry = clang_getNullCursor();
     std::set<string> initialized;
@@ -372,7 +372,7 @@ Op Checker::body(CXCursor c) {
     append(initial, std::move(statements));
     return initial;
 }
-Op Checker::lower(CXCursor c) {
+Op Checker::Impl::lower(CXCursor c) {
     Op result;
     const auto k = c.kind;
     // Declarative children and unevaluated operands cannot throw at this site.
@@ -457,7 +457,7 @@ Op Checker::lower(CXCursor c) {
                 }
                 if (!found) {
                     auto kind = owned(target) ? Kind::unknown : Kind::externalCall;
-                    if (kind != Kind::externalCall || options_.externalMode != ExternalMode::ignore)
+                    if (kind != Kind::externalCall || options_->externalMode != ExternalMode::ignore)
                         append(result, makeOp(kind, at(), "unresolved default argument of " + name(target)));
                 }
             }
@@ -502,7 +502,7 @@ Op Checker::lower(CXCursor c) {
         if (clang_getArrayElementType(range).kind == CXType_Invalid) {
             auto decl = clang_getTypeDeclaration(range);
             bool externalRange = range.kind == CXType_Record && !clang_Cursor_isNull(decl) && !owned(decl);
-            if (!externalRange || options_.externalMode != ExternalMode::ignore)
+            if (!externalRange || options_->externalMode != ExternalMode::ignore)
                 append(result, makeOp(externalRange ? Kind::externalCall : Kind::unknown, at(),
                                       "implicit range-for iterator operations"));
         }
