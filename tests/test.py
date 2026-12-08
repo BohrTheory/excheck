@@ -12,7 +12,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("EXCHECK_BIN", PROJECT / "build" / "excheck")).resolve()
 COMMON = '#include <excheck/throws.hpp>\n'
 CLASSES = "struct B {}; struct D : B {}; struct U {};\n"
-FLAGS = ["-I" + str(PROJECT / "include"), *shlex.split(os.environ.get("EXCHECK_TEST_CLANG_FLAGS", ""))]
+FLAGS = ["-I" + str(PROJECT / "excheck_include"), *shlex.split(os.environ.get("EXCHECK_TEST_CLANG_FLAGS", ""))]
 
 
 class CheckerTests(unittest.TestCase):

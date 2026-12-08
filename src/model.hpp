@@ -1,33 +1,20 @@
 #pragma once
 
 #include "durable_types.hpp"
-#include "trace.hpp"
 #include "suppression.hpp"
-#include <clang-c/Index.h>
+#include "excheck/analysis.hpp"
+#include "excheck/detail/clang_string.hpp"
 
-#include <compare>
-#include <filesystem>
 #include <map>
-#include <optional>
-#include <set>
-#include <string>
 #include <tuple>
-#include <vector>
+#include <utility>
 
 namespace xc {
 namespace fs = std::filesystem;
 using std::string;
 using std::vector;
 
-struct Diagnostic {
-    Location at;
-    string code, text;
-    Trace trace;
-    auto operator<=>(const Diagnostic&) const = default;
-};
-
 inline constexpr CXType invalidType{CXType_Invalid, {nullptr, nullptr}};
-string str(CXString);
 string spelling(CXCursor);
 string name(CXCursor);
 string usr(CXCursor);
@@ -39,24 +26,6 @@ bool nonthrowing(CXType);
 CXType bare(CXType);
 string typeName(CXType);
 string typeKey(CXType);
-
-enum class ExternalMode { noexceptOnly, ignore };
-struct WarningOptions {
-    bool allEnabled = false;
-    bool allAsErrors = false;
-    // A group-specific choice takes precedence over -Wall or -Werror in any order.
-    std::optional<bool> missingContract, missingContractAsError;
-
-    bool missingContractEnabled() const { return missingContract.value_or(allEnabled); }
-    bool missingContractIsError() const { return missingContractAsError.value_or(allAsErrors); }
-};
-struct AnalysisOptions {
-    fs::path root;
-    vector<fs::path> externalDirs;
-    ExternalMode externalMode = ExternalMode::noexceptOnly;
-    bool suppressExternal = false;
-    WarningOptions warnings;
-};
 
 enum class Kind { group, emit, unknown, call, externalCall, rethrow, attempt };
 struct Op {
@@ -88,15 +57,12 @@ struct Effect {
 };
 using Effects = std::map<std::tuple<string, bool, bool>, Effect>;
 
-class Checker {
-public:
-    explicit Checker(const AnalysisOptions& options) : options_(options) {}
+struct Checker::Impl {
+    explicit Impl(std::shared_ptr<const AnalysisOptions> options) : options_(std::move(options)) {}
     void index(CXCursor);
-    void merge(Checker&& unit);
-    void shareTypes(const Checker& project) { types_.sharePool(project.types_); }
+    void merge(Impl&& unit);
     void run();
     std::set<Diagnostic> diagnostics;
-private:
     bool owned(CXCursor) const;
     void collect(CXCursor);
     void recordFunction(CXCursor);
@@ -110,7 +76,7 @@ private:
     Op initializer(CXCursor expr, CXCursor site, string label);
     Effects eval(const Op&, const Effects& active) const;
     Types types_;
-    const AnalysisOptions& options_;
+    const std::shared_ptr<const AnalysisOptions> options_;
     Suppressions suppressions_;
     std::map<string, Function> functions_;
     std::map<string, Effects> summaries_;
